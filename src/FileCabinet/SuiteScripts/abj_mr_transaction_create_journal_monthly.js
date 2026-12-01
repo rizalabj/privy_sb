@@ -76,7 +76,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
         itemDescription,
         entity,
         sumDiscounts,
-        approved
+        approved,
+        premiumAmount,
+        oneTimeDiscount,
+        noDocument,
+        itemName
     }) =>{
         try {
             const jeRec = record.create({
@@ -107,18 +111,21 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
                     value: headerBillingType 
                 });
             }
-            jeRec.setValue({ 
-                fieldId: 'memo', 
-                value: 'TEST AMOR MONTHLY' 
-            });
+            // jeRec.setValue({ 
+            //     fieldId: 'memo', 
+            //     value: 'TEST AMOR MONTHLY' 
+            // });
 
 
+            let memo = `${noDocument};${itemName}`;
             
             const roundedCreditAmt = Math.abs(Number(amortAmount).toFixed(2));
             
             const roundedDiscountAmt = (sumDiscounts && sumDiscounts > 0) ? Math.abs(Number(sumDiscounts).toFixed(2)) : 0;
+            const roundedPremiumAmt = (premiumAmount && Math.abs(premiumAmount) > 0) ? Number(premiumAmount).toFixed(2) : 0;
+            const roundedOneTimeDiscountAmt = (oneTimeDiscount && oneTimeDiscount > 0) ? Math.abs(Number(oneTimeDiscount).toFixed(2)) : 0;
             
-            const roundedDebitAmt = Math.abs((roundedCreditAmt - roundedDiscountAmt).toFixed(2));
+            const roundedDebitAmt = Math.abs((roundedCreditAmt - (roundedPremiumAmt + roundedOneTimeDiscountAmt)).toFixed(2));
             
 
             
@@ -140,16 +147,38 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
                 channelSegment : channelSegment,
                 prepaidPostpaidSegment : prepaidPostpaidSegment,
                 classBillingType : classBillingType,
-                itemDescription : itemDescription,
+                itemDescription : memo,
                 entity : entity
             });
 
             // add discount line if sumDiscounts > 0 (Debit to debitAccount )
-            if(sumDiscounts && sumDiscounts > 0){
+            // if(sumDiscounts && sumDiscounts > 0){
+            //     setJournalLine({ 
+            //         jeRec : jeRec,
+            //         debitAccount : discountAccount,
+            //         amortAmount : roundedDiscountAmt,
+            //         daysToAmortize : daysToAmortize,
+            //         trxId : trxId,
+            //         mainProductSegment : mainProductSegment,
+            //         subProductSegment : subProductSegment,
+            //         productSource : productSource,
+            //         productTypeSegment : productTypeSegment,
+            //         enterpriseSegment : enterpriseSegment,
+            //         merchantSegment : merchantSegment,
+            //         applicationSegment :applicationSegment,
+            //         channelSegment : channelSegment,
+            //         prepaidPostpaidSegment : prepaidPostpaidSegment,
+            //         classBillingType : classBillingType,
+            //         itemDescription : itemDescription,
+            //         entity : entity
+            //     });
+            // }
+            if(roundedPremiumAmt && Math.abs(roundedPremiumAmt) > 0){
+                memo = `${noDocument};Premium;${itemName};`;
                 setJournalLine({ 
                     jeRec : jeRec,
                     debitAccount : discountAccount,
-                    amortAmount : roundedDiscountAmt,
+                    amortAmount : roundedPremiumAmt,
                     daysToAmortize : daysToAmortize,
                     trxId : trxId,
                     mainProductSegment : mainProductSegment,
@@ -162,7 +191,29 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
                     channelSegment : channelSegment,
                     prepaidPostpaidSegment : prepaidPostpaidSegment,
                     classBillingType : classBillingType,
-                    itemDescription : itemDescription,
+                    itemDescription : memo,
+                    entity : entity
+                });
+            }
+            if(roundedOneTimeDiscountAmt && roundedOneTimeDiscountAmt > 0){
+                memo = `${noDocument};Discount One Time;${itemName};`;
+                setJournalLine({ 
+                    jeRec : jeRec,
+                    debitAccount : discountAccount,
+                    amortAmount : roundedOneTimeDiscountAmt,
+                    daysToAmortize : daysToAmortize,
+                    trxId : trxId,
+                    mainProductSegment : mainProductSegment,
+                    subProductSegment : subProductSegment,
+                    productSource : productSource,
+                    productTypeSegment : productTypeSegment,
+                    enterpriseSegment : enterpriseSegment,
+                    merchantSegment : merchantSegment,
+                    applicationSegment :applicationSegment,
+                    channelSegment : channelSegment,
+                    prepaidPostpaidSegment : prepaidPostpaidSegment,
+                    classBillingType : classBillingType,
+                    itemDescription : memo,
                     entity : entity
                 });
             }
@@ -185,7 +236,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
                 channelSegment : channelSegment,
                 prepaidPostpaidSegment : prepaidPostpaidSegment,
                 classBillingType : classBillingType,
-                itemDescription : itemDescription,
+                itemDescription : memo,
                 entity : entity
             });
 
@@ -362,14 +413,18 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
 
 
             // Extract Line Values
-            let amount = parseFloat(values.amount) || 0;
+            // let amount = parseFloat(values.amount) || 0;
+            let amount = parseFloat(values.custcol_abj_total_published_price) || 0;
             // const totalAfterOneTimeDiscount = values.custcol_abj_total_after_1time_disc || 0;
             // if(totalAfterOneTimeDiscount && totalAfterOneTimeDiscount > 0){
             //     amount = totalAfterOneTimeDiscount;
             // }
             const daysToAmortize = values.custcol_abj_days_to_amortize || 1;
-            let totalDiscoutPremium = Math.abs(parseFloat(values.custcol_abj_total_discount_premium) || 0);
+            let totalDiscoutPremium = parseFloat(values.custcol_abj_total_discount_premium) || 0;
             let oneTimeDiscount = Math.abs(parseFloat(values.custcol_abj_one_time_discount) || 0);
+            totalDiscoutPremium = (totalDiscoutPremium / daysToAmortize) - dayDiff;
+            oneTimeDiscount = (oneTimeDiscount / daysToAmortize) - dayDiff;
+            
 
             
            
@@ -455,7 +510,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
                 itemDescription,
                 entity,
                 sumDiscounts,
-                approved
+                approved,
+                premiumAmount : totalDiscoutPremium,
+                oneTimeDiscount : oneTimeDiscount,
+                noDocument : docNo,
+                itemName : itemName
             })
             log.debug('Journal Entry Created', `JE ID: ${jeId} for SO Line: ${lineNum}`);
 

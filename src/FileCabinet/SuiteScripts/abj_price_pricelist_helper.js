@@ -112,6 +112,8 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
     isPrepaidOrPostpaid: Number(result.is_prepaid_or_postpaid),
     soOneTimeDiscountPerPcs: toNumberOrNull(result.so_one_time_discount_per_pcs),
     soId: toNumberOrNull(result.so_id),
+    soNumber: result.so_number,
+    itemName: result.item_name,
     soLineId: toNumberOrNull(result.so_line_id),
     soTrandate: result.so_trandate,
     soQtyUsage: toNumberOrNull(result.so_qty_usage),
@@ -198,6 +200,7 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
       SELECT
         pl.id AS id,
         pl.${PRICE_LIST_FIELD_MAP.item} AS item_id,
+        BUILTIN.DF(pl.custrecord_abj_item_price_list) AS item_name,
         pl.${PRICE_LIST_FIELD_MAP.publishedPrice} AS published_price,
         pl.${PRICE_LIST_FIELD_MAP.finalPrice} AS final_price,
         pl.${PRICE_LIST_FIELD_MAP.discountOrPremium} AS discount_or_premium,
@@ -230,6 +233,7 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
         ${currentTrxPrepaidSelect},
         CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.quantity ELSE NULL END AS so_qty,
         CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.transaction ELSE NULL END AS so_id,
+        CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.so_number ELSE NULL END AS so_number,
         CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.so_trandate ELSE NULL END AS so_trandate,
         CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.id ELSE NULL END AS so_line_id,
         CASE 
@@ -246,6 +250,7 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
           SELECT
             tl.*,
             t.type AS so_type,
+            t.tranid AS so_number,
             t.trandate AS so_trandate
           FROM transactionline tl
           JOIN transaction t ON t.id = tl.transaction
@@ -687,6 +692,9 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
     }
     if (matchedPrice.soId !== null && matchedPrice.soId !== undefined) {
       transactionRecord.setSublistValue({ sublistId: ITEM_SUBLIST_ID, fieldId: 'custcol_abj_so_id', line, value: matchedPrice.soId });
+      if (matchedPrice.soNumber !== null && matchedPrice.soNumber !== undefined) {
+        transactionRecord.setSublistValue({ sublistId: ITEM_SUBLIST_ID, fieldId: 'description', line, value: `${matchedPrice.soNumber};${matchedPrice.itemName}` });
+      }
     }
     if (matchedPrice.soLineId !== null && matchedPrice.soLineId !== undefined) {
       transactionRecord.setSublistValue({
