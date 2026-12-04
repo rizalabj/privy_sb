@@ -254,7 +254,7 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
             t.trandate AS so_trandate
           FROM transactionline tl
           JOIN transaction t ON t.id = tl.transaction
-          WHERE (t.type = 'SalesOrd' AND (t.status = 'B' OR t.status = 'F' OR t.status = 'G')
+          WHERE (t.type = 'SalesOrd' AND (t.status = 'B' OR t.status = 'D' OR t.status = 'E' OR t.status = 'F' OR t.status = 'G')
               AND (COALESCE(t.customForm, 0) != 191 OR t.custbody_abj_document_status = 8))
           OR (t.type = 'CustInvc' AND tl.createdFrom IS NULL AND t.customForm = 187)
         ) sol
