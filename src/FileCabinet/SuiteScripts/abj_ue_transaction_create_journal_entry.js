@@ -7,11 +7,17 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
     const APPROVAL_CONFIG = {
         'salesorder': {
             statusField: 'status',
-            approvedValue: 'pendingbilling'
+            approvedValue: [
+                'pendingFulfillment',
+                'partiallyFulfilled',
+                'pendingBillingPartFulfilled',
+                'pendingBilling',
+                'fullyBilled'
+            ]
         },
         'invoice': {
             statusField: 'approvalstatus',
-            approvedValue: 2
+            approvedValue: [2]
         }
     };
 
@@ -79,7 +85,9 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
             if (currency) jeRec.setValue({ fieldId: 'currency', value: currency });
 
             let lineJournal = 0;
+            log.debug('Journal Lines to Process', `Total Lines: ${journalLines.length}`);   
             for (const line of journalLines) {
+                log.debug('Creating Journal Line', `Line ${lineJournal + 1}: ${JSON.stringify(line)}`);
                 setJournalLine({ ...line, jeRec, lineJournal });
                 lineJournal++;
             }
@@ -91,84 +99,6 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
         }
     };
 
-    const createReconJournalEntry = ({
-        jeRecId, startDate, pic, headerBillingType, approved, lineItem, discountItem
-    }) => {
-        try {
-            let jeRec = jeRecId 
-                ? record.load({ type: record.Type.JOURNAL_ENTRY, id: jeRecId, isDynamic: true })
-                : record.create({ type: record.Type.JOURNAL_ENTRY, isDynamic: true });
-
-            // Set JE Header
-            jeRec.setValue({ fieldId: 'customform', value: 30 });
-            if (approved) jeRec.setValue({ fieldId: 'approvalstatus', value: 2 }); // 2 = Approved
-            if (startDate) jeRec.setValue({ fieldId: 'trandate', value: startDate });
-            if (pic) jeRec.setValue({ fieldId: 'custbody2', value: pic });
-            if (headerBillingType) jeRec.setValue({ fieldId: 'cseg_abj_billing_ty', value: headerBillingType });
-            if (lineItem[0]?.trxId) jeRec.setValue({ fieldId: 'custbody_abj_so_link', value: lineItem[0].trxId });
-
-            // TO DO : Handle discountItem if needed, currently only lineItem is processed for journal lines.
-            let discountAccount = '';
-            // if (discountItem.length > 0) {
-            //     log.debug('Discount Items Present', discountItem);
-            //     const loadDiscountItem = record.load({ type: 'discountitem', id: discountItem[0].itemId });
-            //     discountAccount = loadDiscountItem ? loadDiscountItem.getValue('account') : '';
-            // }
-            
-            let coaItems = search.create({
-                type: 'item',
-                filters: [['internalid', 'anyof', lineItem.map(item => item.itemId)]],
-                columns: ['custitem_abj_income_usage_account', 'incomeaccount', 'custitem_abj_reconciliation_account']
-            }).run().getRange({ start: 0, end: lineItem.length });
-            
-            let itemAccounts = {};
-            coaItems.forEach(item => {
-                let reconciliationAccount = item.getValue('custitem_abj_reconciliation_account');
-                itemAccounts[item.id] = {
-                    incomeAccount: reconciliationAccount,
-                    usageAccount: item.getValue('custitem_abj_income_usage_account'),
-                    discountAccount : reconciliationAccount,
-                };
-            });
-
-            let lineJournal = 0;
-
-            for (const item of lineItem) {
-                const itemAccount = itemAccounts[item.itemId];
-                const baseAmount = item.finalPrice * item.reconVariance;
-                const premiumDiscountAmount = item.premiumDiscount * item.reconVariance;
-                const oneTimeDiscountAmount = item.oneTimeDiscount * item.reconVariance;
-                // const incomeAmount = item.rate * item.reconVariance;
-                const incomeAmount = (baseAmount + oneTimeDiscountAmount) * -1;
-                
-                const addLine = (account, amount, customDesc = item.itemDescription) => {
-                    setJournalLine({ ...item, jeRec, account, amount, itemDescription: customDesc, lineJournal });
-                    lineJournal++;
-                };
-
-                const linesToProcess = [];
-
-                if (item.reconVariance < 0) {
-                    linesToProcess.push({ account: itemAccount.usageAccount, amount: baseAmount });
-                    // if (item.premiumDiscount) linesToProcess.push({ account: discountAccount, amount: premiumDiscountAmount, desc: 'Premium Discount' });
-                    if (item.oneTimeDiscount) linesToProcess.push({ account: item.discountAccount, amount: oneTimeDiscountAmount, desc: 'One Time Discount' });
-                    linesToProcess.push({ account: itemAccount.incomeAccount, amount: incomeAmount });
-                } else {
-                    linesToProcess.push({ account: itemAccount.incomeAccount, amount: incomeAmount });
-                    // if (item.premiumDiscount) linesToProcess.push({ account: discountAccount, amount: premiumDiscountAmount, desc: 'Premium Discount' });
-                    if (item.oneTimeDiscount) linesToProcess.push({ account: item.discountAccount, amount: oneTimeDiscountAmount, desc: 'One Time Discount' });
-                    linesToProcess.push({ account: itemAccount.usageAccount, amount: baseAmount });
-                }
-
-                linesToProcess.forEach(line => addLine(line.account, line.amount, line.desc));
-            }
-
-            return jeRec.save();
-        } catch (error) {
-            log.error('Error create journal entry', error);
-            return null;
-        }
-    };
 
     const getCOAItems = (items) =>{
         let coaItems = search.create({
@@ -225,6 +155,8 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 amount: rec.getSublistValue({ sublistId: 'item', fieldId: 'amount', line: i }),
             };
 
+            log.debug('Line Item Data', `Line ${i + 1}: ${JSON.stringify(baseData)}`);
+
             if (itemType === 'Discount') {
                 discountItems.push(baseData);
             } else {
@@ -257,6 +189,7 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
         try {
             const lookup = search.lookupFields({ type: recType, id: recId, columns: [config.statusField] });
             const rawDbValue = lookup[config.statusField];
+            log.debug('Lookup Status', `Raw Value: ${JSON.stringify(rawDbValue)}`);
             newDbStatus = Array.isArray(rawDbValue) && rawDbValue.length > 0 
                 ? rawDbValue[0].value?.toString().toLowerCase().replaceAll(" ", "") 
                 : rawDbValue?.toString().toLowerCase().replaceAll(" ", "");
@@ -265,8 +198,10 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
             newDbStatus = rec.getValue({ fieldId: config.statusField })?.toString().toLowerCase().replaceAll(" ", "");
         }
 
-        const approvedVal = config.approvedValue.toString().toLowerCase().replaceAll(" ", "");
-        const isNowApproved = (newDbStatus === approvedVal);
+        const approvedVal = Array.isArray(config.approvedValue) 
+            ? config.approvedValue.map(v => v.toString().toLowerCase().replaceAll(" ", "")) 
+            : [config.approvedValue.toString().toLowerCase().replaceAll(" ", "")];
+        const isNowApproved = approvedVal.includes(newDbStatus);
         const justApproved = isNowApproved && (newDbStatus !== oldStatus);
 
         log.debug('Approval Status Details', `Old: ${oldStatus} | New: ${newDbStatus} | IsApproved: ${isNowApproved}`);
@@ -277,6 +212,11 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 log.audit('Skipping JE Creation', `Transaction ${recId} is not approved yet.`);
                 return;
             }
+            let jeLink = rec.getValue({ fieldId: 'custbody_abj_je_link' });
+            if (jeLink) {
+                log.audit('Skipping JE Creation', `Transaction ${recId} already has a linked Journal Entry: ${jeLink}`);
+                return;
+            }   
 
             // =====================================================================
             // 1. KUMPULKAN DATA LINE ITEM (HANYA 1 KALI PERULANGAN)
@@ -299,30 +239,34 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 
                 // Filter tambahan khusus form 100: variance tidak boleh 0
                 let validReconItems = extractedItems.filter(item => item.reconVariance !== 0);
+                log.debug('Valid Recon Items for Form 100', validReconItems);
                 if (validReconItems.length === 0) return;
-
+            
                 // Ambil COA
                 let itemAccounts = getCOAItems(validReconItems);
+                log.debug('Item Accounts Mapping', itemAccounts);
 
                 // Map Debit/Credit Form 100
                 for (const item of validReconItems) {
                     const itemAcc = itemAccounts[item.itemId];
                     const baseAmount = item.finalPrice * item.reconVariance;
                     const oneTimeDiscountAmount = item.oneTimeDiscount * item.reconVariance;
-                    const incomeAmount = (baseAmount + oneTimeDiscountAmount) * -1;
+                    // const incomeAmount = (baseAmount + oneTimeDiscountAmount) * -1;
+                    const incomeAmount = (baseAmount) * -1;
                     const itemDesc = `${item.itemText} - Reconciliation`;
-
+                    log.debug('Mapping Line Item for Form 100'+' item id ' + item.itemId, `Item: ${item.itemText} | Item ACC : ${JSON.stringify(itemAcc)} | Base Amount: ${baseAmount} | One Time Discount: ${oneTimeDiscountAmount} | Income Amount: ${incomeAmount}`);
                     const createLine = (acc, amt, desc, eType = 'debit') => {
+                        log.debug('Creating Journal Line'+' item id ' + item.itemId, `Account: ${acc} | Amount: ${amt} | Description: ${desc || itemDesc} | Entry Type: ${eType}`);
                         journalLinesToSubmit.push({ ...item, account: acc, amount: amt, itemDescription: desc || itemDesc, entryType: eType });
                     };
 
                     if (item.reconVariance < 0) {
-                        createLine(itemAcc.usageAccount, baseAmount, itemDesc);
-                        if (item.oneTimeDiscount) createLine(itemAcc.discountAccount, oneTimeDiscountAmount, 'One Time Discount');
-                        createLine(itemAcc.reconAcc, incomeAmount, itemDesc);
+                        createLine(itemAcc.incomeAccount, baseAmount, itemDesc);
+                        // if (item.oneTimeDiscount) createLine(itemAcc.discountAccount, oneTimeDiscountAmount, 'One Time Discount');
+                        createLine(itemAcc.reconAccount, incomeAmount, itemDesc);
                     } else {
-                        createLine(itemAcc.reconAcc, incomeAmount, itemDesc);
-                        if (item.oneTimeDiscount) createLine(itemAcc.discountAccount, oneTimeDiscountAmount, 'One Time Discount');
+                        createLine(itemAcc.incomeAccount, incomeAmount, itemDesc);
+                        // if (item.oneTimeDiscount) createLine(itemAcc.discountAccount, oneTimeDiscountAmount, 'One Time Discount');
                         createLine(itemAcc.usageAccount, baseAmount, itemDesc);
                     }
                 }
@@ -330,14 +274,19 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
             
             if (customForm == '187') {
                 targetCustomFormId = null; // Standard form (tidak diset)
-                let itemAccounts = getCOAItems(extractedItems);
+                let validReconItems = extractedItems.filter(item => item.reconVariance !== 0);
+                log.debug('Valid Recon Items for Form 187', validReconItems);
+                if (validReconItems.length === 0) return;
+                let itemAccounts = getCOAItems(validReconItems);
+                log.debug('Invoice PG : Item Accounts Mapping', itemAccounts);
                 memoHeader = 'Invoice PG Journal';
                 
                 // Map Debit/Credit Form 187 (Menggunakan semua extractedItems)
-                for (const item of extractedItems) {
+                for (const item of validReconItems) {
                     const itemAcc = itemAccounts[item.itemId];
                     let rateAmount = item.amount;
                     const itemDesc = `${item.itemText}`;
+                    log.debug('Mapping Line Item for Form 187', `Item: ${item.itemText} | Rate Amount: ${rateAmount} | Income Account: ${itemAcc.incomeAccount} | PG Account: ${itemAcc.pgAccount}`);
 
                     const createLine = (acc, amt, desc, eType = 'debit') => {
                         journalLinesToSubmit.push({ ...item, account: acc, amount: amt, itemDescription: desc || itemDesc, entryType: eType });
@@ -351,7 +300,13 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 }
             }
 
+            // TO DO : journalLinesToSubmit loop log debug untuk memastikan semua data sudah benar sebelum submit
+            // for (const line of journalLinesToSubmit) {
+            //     log.debug('Journal Line to Submit', line);
+            // }
+
             if (journalLinesToSubmit.length > 0) {
+                log.debug('Journal Lines to Submit', journalLinesToSubmit);
                 const jeId = createJournalEntry({ // Fungsi blueprint dari jawaban sebelumnya
                     jeRecId: rec.getValue({ fieldId: 'custbody_abj_je_link' }),
                     customFormId: targetCustomFormId, 
@@ -391,6 +346,7 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
             return;
         }
 
+        // if(recId == '22670685') isNowApproved = true; // For testing purpose only, remove this line in production
         if (isNowApproved) {
             try {
                 // const mrTask = task.create({
