@@ -122,7 +122,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
             const roundedCreditAmt = Math.abs(Number(amortAmount).toFixed(2));
             
             const roundedDiscountAmt = (sumDiscounts && sumDiscounts > 0) ? Math.abs(Number(sumDiscounts).toFixed(2)) : 0;
-            const roundedPremiumAmt = (premiumAmount && Math.abs(premiumAmount) > 0) ? Number(premiumAmount).toFixed(2) : 0;
+            const roundedPremiumAmt = (premiumAmount && Math.abs(premiumAmount) > 0) ? Number(Number(premiumAmount).toFixed(2)) : 0;
             const roundedOneTimeDiscountAmt = (oneTimeDiscount && oneTimeDiscount > 0) ? Math.abs(Number(oneTimeDiscount).toFixed(2)) : 0;
             
             const roundedDebitAmt = Math.abs((roundedCreditAmt - (roundedPremiumAmt + roundedOneTimeDiscountAmt)).toFixed(2));
@@ -177,7 +177,8 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
                 memo = `${noDocument};Premium;${itemName};`;
                 setJournalLine({ 
                     jeRec : jeRec,
-                    debitAccount : discountAccount,
+                    debitAccount : roundedPremiumAmt > 0 ? discountAccount : null,
+                    creditAccount : roundedPremiumAmt < 0 ? discountAccount : null,
                     amortAmount : roundedPremiumAmt,
                     daysToAmortize : daysToAmortize,
                     trxId : trxId,
@@ -264,6 +265,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
         line,
         sourceTrx,
         startDate,
+        originalStartDate,
         endDate,
         timePeriod,
         amortAmountBeforeDiscount,
@@ -278,16 +280,17 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
             customMemRec.setValue({ fieldId: 'custrecord_abj_privy_amor_rev_num_remain', value: numRemaining });
             customMemRec.setValue({ fieldId: 'custrecord_abj_privy_amor_rev_num_amor', value: numAmor });
             customMemRec.setValue({ fieldId: 'custrecord_abj_privy_source_transaction', value: sourceTrx});
+            const endDateObj = endDate ? format.parse({ value: endDate, type: format.Type.DATE }) : null;
             if (startDate) {
                 customMemRec.setValue({ 
                     fieldId: 'custrecord_abj_privy_start_date_rev_amor', 
                     value: format.parse({ value: startDate, type: format.Type.DATE }) 
                 });
             }
-            if(endDate){
+            if(endDateObj){
                 customMemRec.setValue({ 
                     fieldId: 'custrecord_abj_privy_end_date_rev_amor',
-                    value: format.parse({ value: endDate, type: format.Type.DATE })
+                    value: endDateObj
                 });
             }
             // customMemRec.setValue({ fieldId: 'custrecord_abj_privy_end_date_rev_amor', value: endDate });
@@ -307,7 +310,59 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
             customMemRec.setValue({ fieldId: 'isinactive', value: false });
             customMemRec.setValue({ fieldId: 'custrecord_abj_rev_amor_amount_b4_disc', value: amortAmountBeforeDiscount });
             customMemRec.setValue({ fieldId: 'custrecord_abj_rev_amor_disc_amount', value: amortDiscount });
-            // ... set next date, frequency, remaining count ...
+            if (originalStartDate && endDateObj) {
+                const sublistId = 'recmachcustrecord_amortization_rev_def_id';
+                let currentStart = typeof originalStartDate === 'string'
+                    ? format.parse({ value: originalStartDate, type: format.Type.DATE })
+                    : new Date(originalStartDate);
+
+                let lineIdx = 0;
+
+                while (currentStart <= endDateObj) {
+                    // Akhir bulan dari currentStart
+                    let currentEnd = getEndOfMonth(currentStart);
+
+                    // Jika akhir bulan melebihi endDate, potong di endDate
+                    if (currentEnd > endDateObj) {
+                        currentEnd = endDateObj;
+                    }
+
+                    // Hitung jumlah hari inklusif (sama dengan logic di MR monthly: + 1)
+                    const periodDays = getDaysDifference(currentStart, currentEnd) + 1;
+                    const periodAmount = Number((Math.abs(amortAmountBeforeDiscount) * periodDays).toFixed(2)) - Number(amortDiscount * periodDays).toFixed(2);
+
+                    customMemRec.setSublistValue({
+                        sublistId: sublistId,
+                        fieldId: 'custrecord_amor_rev_def_startdate',
+                        line: lineIdx,
+                        value: currentStart
+                    });
+                    customMemRec.setSublistValue({
+                        sublistId: sublistId,
+                        fieldId: 'custrecord_amor_rev_def_enddate',
+                        line: lineIdx,
+                        value: currentEnd
+                    });
+                    customMemRec.setSublistValue({
+                        sublistId: sublistId,
+                        fieldId: 'custrecord_amor_rev_days',
+                        line: lineIdx,
+                        value: periodDays
+                    });
+                    customMemRec.setSublistValue({
+                        sublistId: sublistId,
+                        fieldId: 'custrecord_amor_rev_amount',
+                        line: lineIdx,
+                        value: periodAmount
+                    });
+                    // custrecord_amortization_rev_def_id TIDAK perlu di-set, otomatis terisi saat save()
+
+                    lineIdx++;
+
+                    // Lanjut ke tanggal 1 bulan berikutnya
+                    currentStart = new Date(currentStart.getFullYear(), currentStart.getMonth() + 1, 1);
+                }
+            }
             const memTrxId = customMemRec.save();
             return memTrxId;
         } catch (error) {
@@ -421,15 +476,17 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
             // }
             const daysToAmortize = values.custcol_abj_days_to_amortize || 1;
             let totalDiscoutPremium = parseFloat(values.custcol_abj_total_discount_premium) || 0;
+            let totalDiscoutPremiumOriginal = parseFloat(values.custcol_abj_total_discount_premium) || 0;
             let oneTimeDiscount = Math.abs(parseFloat(values.custcol_abj_one_time_discount) || 0);
-            totalDiscoutPremium = (totalDiscoutPremium / daysToAmortize) - dayDiff;
-            oneTimeDiscount = (oneTimeDiscount / daysToAmortize) - dayDiff;
+            let oneTimeDiscountOriginal = Math.abs(parseFloat(values.custcol_abj_one_time_discount) || 0);
+            
             
 
             
            
             const billingType = values['class'].value;
             let startDate = values.custcol_abj_billing_start_date;
+            const originalStartDate = startDate;
             // const startDate = values.custcol_abj_agreement_start_date;
             const endDate = values.custcol_abj_billing_end_date;
             // const endDate = values.custcol_abj_agreement_end_date;
@@ -438,8 +495,9 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
             if(startDate){
                 let startDateDate = typeof startDate === 'string' ? format.parse({ value: startDate, type: format.Type.DATE }) : new Date(startDate);
                 let endDateOfThisMonth = getEndOfMonth(startDateDate);
+                let endDateRevAmortFormated = endDateOfThisMonth;
                 log.debug('endDateOfThisMonth', endDateOfThisMonth);
-                dayDiff = getDaysDifference(startDateDate, endDateOfThisMonth);
+                dayDiff = getDaysDifference(startDateDate, endDateOfThisMonth) + 1; // +1 to include the start date itself
                 log.debug('dayDiff', dayDiff);
                 endDateOfThisMonth = format.format({ value: endDateOfThisMonth, type: format.Type.DATE });
                 startDate = endDateOfThisMonth;
@@ -448,10 +506,19 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
     
                 // 4. (Opsional) Format kembali ke string jika diperlukan oleh NetSuite
                 nextDateString = format.format({ value: nextDate, type: format.Type.DATE });
+                let nextDateEndDateRevDiff = getDaysDifference(nextDate, endDateRevAmortFormated);
+                log.debug('nextDateEndDateRevDiff', nextDateEndDateRevDiff);
+                if(nextDateEndDateRevDiff <= 0){
+                     nextDateString = '';
+                }
                 log.debug('startDate',startDate);
                 log.debug('nextDateString',nextDateString);
 
             }
+
+            totalDiscoutPremium = (totalDiscoutPremium / daysToAmortize) * dayDiff;
+            oneTimeDiscount = (oneTimeDiscount / daysToAmortize) * dayDiff;
+
             const pic= values.custbody2.value;
             let headerBillingType = values.class.value;
             const amortAmount = (amount / daysToAmortize) * dayDiff;
@@ -535,10 +602,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
                 line : lineNum,
                 sourceTrx : trxId,
                 startDate : startDate,
+                originalStartDate: originalStartDate,
                 endDate : endDate,
                 timePeriod : 2, // monthly
                 amortAmountBeforeDiscount : Math.abs(amount / daysToAmortize),
-                amortDiscount : (Math.abs(totalDiscoutPremium) + Math.abs(oneTimeDiscount)) / daysToAmortize
+                amortDiscount : ((totalDiscoutPremiumOriginal / daysToAmortize) + (Math.abs(oneTimeDiscountOriginal) / daysToAmortize))
             });
             log.debug('Memorized Transaction Created', `Memorized Transaction ID: ${memTrxId} for SO Line: ${lineNum}`);
             log.debug('memTrxId',memTrxId);
