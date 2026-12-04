@@ -855,11 +855,11 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
       }
 
       const MEMO_MARK = '[INFO PARSIAL QTY]';
-      const baseMemo = String(transactionRecord.getValue({ fieldId: 'memo' }) || '')
+      const baseMemo = String(transactionRecord.getValue({ fieldId: 'custbody_abj_remark' }) || '')
         .split(MEMO_MARK)[0].trim();
 
       transactionRecord.setValue({
-        fieldId: 'memo',
+        fieldId: 'custbody_abj_remark',
         value: warningMessages.length
           ? (baseMemo ? baseMemo + '\n\n' : '') + MEMO_MARK + '\n' + warningMessages.join('\n')
           : baseMemo
