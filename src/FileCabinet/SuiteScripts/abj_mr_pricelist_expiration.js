@@ -119,6 +119,7 @@ define(['N/record', 'N/search', 'N/log', 'N/format'], (record, search, log, form
             const searchResult = JSON.parse(context.value);
             const values = searchResult.values;
             const soId = searchResult.id;
+            log.debug('Map Processing', values);
             
             const mappedData = {
                 customer: values.entity?.value || values.entity,
@@ -130,7 +131,8 @@ define(['N/record', 'N/search', 'N/log', 'N/format'], (record, search, log, form
                 quantity: values.formulanumeric,
                 orderId: soId,
                 refNumber: 'USG-EXP-' + soId,
-                lineId: values.line
+                lineId: values.line,
+                masterBalanceId: values['internalid.CUSTRECORD_ABJ_BALANCE_TRX_NUMBER']?.value || ''
             };
 
             if (mappedData.itemId && mappedData.quantity) {
@@ -145,7 +147,8 @@ define(['N/record', 'N/search', 'N/log', 'N/format'], (record, search, log, form
                         key: soId,
                         value: {
                             lineId: mappedData.lineId,
-                            quantity: mappedData.quantity
+                            quantity: mappedData.quantity,
+                            masterBalanceId : mappedData.masterBalanceId
                         }
                     });
                 } else {
@@ -186,6 +189,15 @@ define(['N/record', 'N/search', 'N/log', 'N/format'], (record, search, log, form
                     let currentLineId = soRec.getSublistValue({ fieldId: 'line', sublistId: 'item', line: index });
                     
                     if (currentLineId == data.lineId) {
+                        if(data.masterBalanceId){
+                            record.submitFields({
+                                type: 'customrecord_abj_master_balance',
+                                id: data.masterBalanceId,
+                                values: {
+                                    custrecord_abj_balance_qty_expired: data.quantity
+                                }
+                            });
+                        }
                         soRec.setSublistValue({ 
                             fieldId: 'custcol_abj_qty_expired', 
                             sublistId: 'item', 

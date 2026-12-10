@@ -140,6 +140,7 @@ define(['./abj_price_pricelist_helper', 'N/log', 'N/record','N/search','N/runtim
       } else if (context.type === context.UserEventType.DELETE) {
         processLines(context.oldRecord, -1); // Kembalikan usage lama karena transaksi dihapus
       }
+      
 
       // 2. Eksekusi Update ke Historical Sales Order
       Object.keys(usageUpdatesMap).forEach((soId) => {
@@ -220,6 +221,70 @@ define(['./abj_price_pricelist_helper', 'N/log', 'N/record','N/search','N/runtim
             details: `Failed to update SO ID: ${soId}. Error: ${String(updateError)}`
           });
         }
+      });
+
+      Object.keys(usageUpdatesMap).forEach((soId) => {
+        const lineUpdates = usageUpdatesMap[soId];
+        const lineIds = Object.keys(lineUpdates);
+        log.debug('LINE IDS', lineIds); 
+        // to do : update master balance
+        // search customrecord_abj_master_balance
+        try {
+          log.debug('UPDATE MASTER BALANCE', {
+            soId, lineUpdates
+          });
+          let filters = [
+            ['custrecord_abj_balance_trx_number', 'anyof', soId],
+            'AND',
+          ];
+          // cannot use anyof, so we use multiple OR conditions
+          lineIds.forEach((lineId, index) => {
+            log.debug(`Line ${index + 1}: lineId=${lineId}, deltaUsage=${lineUpdates[lineId]}`);
+            filters.push(['custrecord_abj_balance_line_id_trx', 'equalto', lineId]);
+            if (index < lineIds.length - 1) {
+              filters.push('OR');
+            }
+          });
+          log.debug('MASTER BALANCE SEARCH FILTERS', filters);
+          const masterBalanceSearch = search.create({
+            type: 'customrecord_abj_master_balance',
+            filters: filters,
+            columns: ['internalid', 'custrecord_abj_balance_line_id_trx','custrecord_abj_balance_qty_expired', 'custrecord_abj_balance_qty_usage', 'custrecord_abj_balance_qty', 'custrecord_abj_balance_qty_order']
+          });
+          
+          const searchResults = masterBalanceSearch.run().each((result) => {
+            const balanceId = result.getValue('internalid');
+            const lineId = result.getValue('custrecord_abj_balance_line_id_trx');
+            const qtyOrder = Number(result.getValue('custrecord_abj_balance_qty_order')) || 0;
+            const qtyExpired = Number(result.getValue('custrecord_abj_balance_qty_expired')) || 0;
+            const currentUsage = Number(result.getValue('custrecord_abj_balance_qty_usage')) || 0;
+            const balanceQty = Number(result.getValue('custrecord_abj_balance_qty')) || 0;
+            const deltaUsage = usageUpdatesMap[soId][lineId] || 0;
+            const newUsage = currentUsage + deltaUsage;
+            const newBalanceQty = qtyOrder - newUsage;
+            log.debug('UPDATE MASTER BALANCE', {
+              balanceId, lineId, qtyOrder, currentUsage, balanceQty, deltaUsage, newUsage, newBalanceQty, qtyExpired
+            });
+
+            record.submitFields({
+              type: 'customrecord_abj_master_balance',
+              id: balanceId,
+              values: {
+                custrecord_abj_balance_qty_usage: newUsage >= 0 ? newUsage : 0 ,// Cegah usage menjadi minus
+                custrecord_abj_balance_qty : newBalanceQty >= 0 ? newBalanceQty : 0 // Cegah quantity menjadi minus
+              },
+              options: {
+                enableSourcing: false,
+                ignoreMandatoryFields: true
+              }
+            });
+          });
+        } catch (error) {
+          log.error('Error preparing master balance update', {
+            soId, lineUpdates, error
+          });
+        }
+        
       });
 
     } catch (error) {

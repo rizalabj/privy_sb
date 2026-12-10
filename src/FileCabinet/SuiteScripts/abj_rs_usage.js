@@ -306,12 +306,19 @@ define(['N/record','./abj_utils_privy_create_integration_log_record','N/runtime'
             let lineCount = loadRec.getLineCount({ sublistId : 'item' });
 
             for (let index = 0; index < lineCount; index++) {
+                let itemId = loadRec.getSublistValue({
+                    sublistId : 'item',
+                    fieldId : 'item',
+                    line : index
+                });
                 let qty = loadRec.getSublistValue({
                     sublistId : 'item',
                     fieldId : 'quantity',
                     line : index
                 });
-                qtySucced = Number(qtySucced) + Number(qty);    
+                if(itemId == context?.data?.item_id){
+                    qtySucced = Number(qtySucced) + Number(qty);    
+                }
             }
         }
 

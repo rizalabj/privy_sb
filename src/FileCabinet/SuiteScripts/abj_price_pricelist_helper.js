@@ -183,7 +183,7 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
             AND tl.custcol_abj_so_id IS NOT NULL
           GROUP BY tl.custcol_abj_so_id, tl.custcol_abj_order_line
         ) current_prepaid_trx ON current_prepaid_trx.custcol_abj_order_line = sol.id
-          AND current_prepaid_trx.custcol_abj_so_id = sol.transaction
+          AND current_prepaid_trx.custcol_abj_so_id = sol.transaction_id
       `;
 
       // 3. Select untuk Prepaid: Kurangi usage di SO dengan usage dari transaksi ini
@@ -220,19 +220,10 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
         pl.${PRICE_LIST_FIELD_MAP.priceLevel} AS price_level,
         pl.${PRICE_LIST_FIELD_MAP.tieringPeriod} AS tiering_period,
         BT.custrecord_abj_rev_rec_account AS billing_type_account,
-        CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 
-          THEN 
-            COALESCE(
-              sol.custcol_abj_dis_onetime_pcs, 
-              (sol.custcol_abj_one_time_discount / NULLIF(ABS(sol.quantity), 0))
-            )
-          ELSE 
-            NULL 
-          END 
-        AS so_one_time_discount_per_pcs,
+        CASE WHEN pl.custrecord_abj_prepaid_postpaid = 13 THEN sol.custcol_abj_dis_onetime_pcs ELSE NULL END AS so_one_time_discount_per_pcs, 
         ${currentTrxPrepaidSelect},
         CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.quantity ELSE NULL END AS so_qty,
-        CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.transaction ELSE NULL END AS so_id,
+        CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.transaction_id ELSE NULL END AS so_id,
         CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.so_number ELSE NULL END AS so_number,
         CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.so_trandate ELSE NULL END AS so_trandate,
         CASE WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13 THEN sol.id ELSE NULL END AS so_line_id,
@@ -248,17 +239,29 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
         JOIN classification BT ON BT.id = pl.${PRICE_LIST_FIELD_MAP.billingType}
         LEFT JOIN (
           SELECT
-            tl.*,
-            t.type AS so_type,
-            t.tranid AS so_number,
-            t.trandate AS so_trandate
-          FROM transactionline tl
-          JOIN transaction t ON t.id = tl.transaction
-          WHERE (t.type = 'SalesOrd' AND (t.status = 'B' OR t.status = 'D' OR t.status = 'E' OR t.status = 'F' OR t.status = 'G')
+            tl.custrecord_abj_balance_line_id_trx AS id,
+            tl.custrecord_abj_balance_item AS item,
+            tl.custrecord_abj_balance_pricelist_id AS custcol_abj_id_price_list_line,
+            tl.custrecord_abj_balance_cust_hierarchy AS custcol_abj_privy_customer_hierarchy_,
+            tl.custrecord_abj_balance_ser_startdate AS custcol_abj_billing_start_date,
+            tl.custrecord_abj_balance_ser_enddate AS custcol_abj_billing_end_date,
+            tl.custrecord_abj_balance_qty_order AS quantity,
+            tl.custrecord_abj_balance_qty_usage AS custcol_abj_qty_usage,
+            tl.custrecord_abj_disc_one_time_pcs AS custcol_abj_dis_onetime_pcs,
+            tl.custrecord_abj_balance_trx_number,
+            t.type AS so_type, 
+            t.tranid AS so_number, 
+            t.trandate AS so_trandate,
+            t.id AS transaction_id,
+            tl.isinactive
+          FROM customrecord_abj_master_balance tl
+          JOIN transaction t ON t.id = tl.custrecord_abj_balance_trx_number
+          WHERE (t.type = 'SalesOrd' AND (t.status = 'B' OR t.status = 'D' OR t.status = 'E' OR t.status = 'F' OR t.status = 'G' OR t.status = 'H')
               AND (COALESCE(t.customForm, 0) != 191 OR t.custbody_abj_document_status = 8))
-          OR (t.type = 'CustInvc' AND tl.createdFrom IS NULL AND t.customForm = 187)
+          OR (t.type = 'CustInvc' AND t.customForm = 187)
         ) sol
           ON sol.item = pl.${PRICE_LIST_FIELD_MAP.item}
+          AND sol.isinactive = 'F'
           AND sol.custcol_abj_id_price_list_line = pl.id
           AND sol.custcol_abj_privy_customer_hierarchy_ = pl.${PRICE_LIST_FIELD_MAP.hierarchyCustomer}
           AND pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 13
@@ -318,7 +321,7 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
         AND pl.${PRICE_LIST_FIELD_MAP.item} IN (${itemIdList.join(', ')})
       ORDER BY
         sol.so_trandate ASC NULLS LAST,
-        sol.transaction ASC NULLS LAST,
+        sol.transaction_id ASC NULLS LAST,
         sol.id ASC NULLS LAST
     `;
 
@@ -334,23 +337,25 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
       const querySOCarryOver = `
         SELECT
           t.id AS so_id,
-          tl.item AS item_id,
-          tl.id AS so_line_id,
+          tl.custrecord_abj_balance_item AS item_id,
+          tl.custrecord_abj_balance_line_id_trx AS so_line_id,
           t.type AS so_type,
           t.trandate AS so_trandate,
           -1 AS price_level,
           0 AS published_price,
-          tl.custcol_abj_qty_usage AS so_qty_usage
-        FROM transactionline tl
-        JOIN transaction t ON t.id = tl.transaction
+          tl.custrecord_abj_balance_qty_usage AS so_qty_usage,
+          tl.isinactive
+        FROM customrecord_abj_master_balance tl
+        JOIN transaction t ON t.id = tl.custrecord_abj_balance_trx_number
         WHERE t.type = 'SalesOrd' AND t.customForm = 190
+          AND tl.isinactive = 'F'
           AND TO_DATE('${escapedDate}', 'YYYY-MM-DD')
-            BETWEEN tl.custcol_abj_billing_start_date
-            AND tl.custcol_abj_billing_end_date
-          AND tl.custcol_abj_privy_customer_hierarchy_ = '${escapedHierarchyCustomerId}'
+            BETWEEN tl.custrecord_abj_balance_ser_startdate
+            AND tl.custrecord_abj_balance_ser_enddate
+          AND tl.custrecord_abj_balance_cust_hierarchy = '${escapedHierarchyCustomerId}'
           AND t.entity = '${escapedCustomerId}'
-          AND tl.item IN (${itemIdList.join(', ')})
-        ORDER BY t.trandate ASC, t.id ASC, tl.id ASC`;
+          AND tl.custrecord_abj_balance_item IN (${itemIdList.join(', ')})
+        ORDER BY t.trandate ASC, t.id ASC, tl.custrecord_abj_balance_line_id_trx ASC`;
       
       logLongString('Query SO Carry Over', querySOCarryOver);
 
@@ -470,7 +475,7 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
     }
 
     const minAchievementPrice = matchedPrices.find(
-      (price) => price.isMinAchievement == 1 && price.minimumAchievement != null && quantity >= price.minimumAchievement && price.isTiering != 1 && price.isAccumulatedTiering != 1
+      (price) => price.isMinAchievement == 1 && price.minimumAchievement != null && price.isTiering != 1 && price.isAccumulatedTiering != 1
     );
     
     if (minAchievementPrice) {

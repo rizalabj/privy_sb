@@ -8,24 +8,69 @@ define(['N/record', 'N/query', 'N/runtime', 'N/log', 'N/search', 'N/task'], (rec
 
     const getInputData = (context) => {
         try {
-            
-            let searchData = search.load({
+            const searchDataToUpdate = search.load({
+                id: 'customsearch_abj_update_pricelist_usage'
+            });
+
+            const dataSearchToUpdate = [];
+            searchDataToUpdate.run().each((result) => {
+                dataSearchToUpdate.push({
+                    postingPeriod: result.getValue({ name: 'postingperiod', summary: search.Summary.GROUP }),
+                    customerHierarchy: result.getValue({ name: 'custcol_abj_privy_customer_hierarchy_', summary: search.Summary.GROUP }),
+                    item: result.getValue({ name: 'item', summary: search.Summary.GROUP }),
+                    pricePeriodReset: result.getValue({ name: 'custrecord_abj_price_period_reset', join: 'custcol_abj_id_price_list_line', summary: search.Summary.GROUP })
+                });
+                return true;
+            });
+
+            if (dataSearchToUpdate.length === 0) {
+                log.audit('Status Execution', 'No data found in search. Nothing to execute.');
+                return [];
+            }
+
+            // Build flat OR-separated filter expression: [group1, 'OR', group2, ...]
+            const combinedFilter = [];
+            dataSearchToUpdate.forEach((data, index) => {
+                if (index > 0) {
+                    combinedFilter.push('OR');
+                }
+                combinedFilter.push([
+                    ['postingperiod', 'anyof', data.postingPeriod],
+                    'AND',
+                    ['custcol_abj_privy_customer_hierarchy_', 'anyof', data.customerHierarchy],
+                    'AND',
+                    ['item', 'anyof', data.item]
+                ]);
+            });
+
+            log.debug('combinedFilter', combinedFilter);
+
+            // 1. Load search without 'filters'
+            const searchData = search.load({
                 id: 'customsearch532'
             });
 
-            const count = searchData.runPaged().count;
+            // 2. Append combinedFilter to existing filterExpression
+            const existingFilters = searchData.filterExpression;
+            if (existingFilters.length > 0) {
+                existingFilters.push('AND');
+            }
+            existingFilters.push(combinedFilter);
 
+            // 3. Reassign back to the search object
+            searchData.filterExpression = existingFilters;
+
+            const count = searchData.runPaged().count;
             if (count === 0) {
                 log.audit('Status Execution', 'Nothing to execute');
-                return []; // Mengembalikan array kosong untuk menghentikan Map/Reduce dengan aman
+                return [];
             }
 
             log.audit('Status Execution', `Found ${count} record(s) to process.`);
-
             return searchData;
         } catch (e) {
             log.error('Error in getInputData', e);
-            return {};
+            return [];
         }
     };
 

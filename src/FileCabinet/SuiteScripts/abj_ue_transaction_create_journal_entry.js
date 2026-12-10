@@ -2,7 +2,7 @@
  * @NApiVersion 2.1
  * @NScriptType UserEventScript
  */
-define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) => {
+define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, search, record, format) => {
     
     const APPROVAL_CONFIG = {
         'salesorder': {
@@ -13,11 +13,13 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 'pendingBillingPartFulfilled',
                 'pendingBilling',
                 'fullyBilled'
-            ]
+            ],
         },
         'invoice': {
             statusField: 'approvalstatus',
-            approvedValue: [2]
+            approvedValue: [2],
+            customInvoiceStatusField : 'custbody_abj_invoice_status',
+            voidedValue : [7] // void = 7
         }
     };
 
@@ -25,10 +27,12 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
         const { jeRec, account, amount, lineJournal, itemDescription } = params;
         log.debug('setJournalLine', `Processing JE Line for Transaction: ${params.trxId} | Account: ${account} | Amount: ${amount} | Item Desc : ${itemDescription}`);
         
-        jeRec.selectLine({ sublistId: 'line', line: lineJournal });
+        // jeRec.selectLine({ sublistId: 'line', line: lineJournal });
+        jeRec.selectNewLine({ sublistId: 'line' });
         if (account) {
             jeRec.setCurrentSublistValue({ sublistId: 'line', fieldId: 'account', value: account });
             jeRec.setCurrentSublistValue({ sublistId: 'line', fieldId: 'debit', value: amount });
+            
         }
         
         const fieldMappings = {
@@ -66,7 +70,8 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
             journalLines, // Array of object berisi data per baris yang sudah dimapping
             soLinkId,
             memo,
-            currency
+            currency,
+            isNowVoided
         } = params;
 
         try {
@@ -75,14 +80,47 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 : record.create({ type: record.Type.JOURNAL_ENTRY, isDynamic: true });
 
             
+            
             if (customFormId) jeRec.setValue({ fieldId: 'customform', value: customFormId });
-            if (approved) jeRec.setValue({ fieldId: 'approvalstatus', value: 2 }); 
+           
             if (startDate) jeRec.setValue({ fieldId: 'trandate', value: startDate });
             if (pic) jeRec.setValue({ fieldId: 'custbody2', value: pic });
             if (headerBillingType) jeRec.setValue({ fieldId: 'cseg_abj_billing_ty', value: headerBillingType });
             if (soLinkId) jeRec.setValue({ fieldId: 'custbody_abj_so_link', value: soLinkId });
             if (memo) jeRec.setValue({ fieldId: 'memo', value: memo });
             if (currency) jeRec.setValue({ fieldId: 'currency', value: currency });
+
+            let isDeffered = jeRec.getValue({ fieldId: 'reversaldefer' });
+            let reversalDate = jeRec.getValue({ fieldId: 'reversaldate' });
+            if(isNowVoided){ // make sure invoice is voided before set to deferred
+                if(!reversalDate && !isDeffered){ // only set if not already set    
+                    log.debug('Setting JE to Deferred', `JE ID ${jeRec.id} is set to Deferred because the linked transaction is voided.`);
+                    jeRec.setValue({ fieldId: 'reversaldefer', value: true });
+                    var nowWibStr = format.format({
+                        value: new Date(),
+                        type: format.Type.DATETIME,
+                        timezone: format.Timezone.ASIA_JAKARTA
+                    });
+
+                    // Ambil bagian tanggalnya saja sebelum spasi pertama
+                    var today = nowWibStr.split(' ')[0];
+
+                    log.debug('Cek Tanggal', { nowWibStr: nowWibStr, today: today });
+                    jeRec.setValue({
+                        fieldId: 'reversaldate',
+                        value: today
+                    });
+                }
+            }
+
+            const existingLineCount = jeRec.getLineCount({ sublistId: 'line' });
+            log.debug('Existing Journal Lines', `Current JE has ${existingLineCount} lines. They will be removed before adding new lines.`);
+            for (let i = existingLineCount - 1; i >= 0; i--) {
+                jeRec.removeLine({ sublistId: 'line', line: i });
+            }
+            const newLineCount = jeRec.getLineCount({ sublistId: 'line' });
+            log.debug('After Removal', `After removing, JE has ${newLineCount} lines.`);
+
 
             let lineJournal = 0;
             log.debug('Journal Lines to Process', `Total Lines: ${journalLines.length}`);   
@@ -91,6 +129,8 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 setJournalLine({ ...line, jeRec, lineJournal });
                 lineJournal++;
             }
+
+            if (approved) jeRec.setValue({ fieldId: 'approvalstatus', value: 2 }); 
 
             return jeRec.save();
         } catch (error) {
@@ -153,9 +193,10 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 entity: entity,
                 lineSO: rec.getSublistValue({ sublistId: 'item', fieldId: 'line', line: i }),
                 amount: rec.getSublistValue({ sublistId: 'item', fieldId: 'amount', line: i }),
+                itemDescription: rec.getSublistValue({ sublistId: 'item', fieldId: 'description', line: i })
             };
 
-            log.debug('Line Item Data', `Line ${i + 1}: ${JSON.stringify(baseData)}`);
+            // log.debug('Line Item Data', `Line ${i + 1}: ${JSON.stringify(baseData)}`);
 
             if (itemType === 'Discount') {
                 discountItems.push(baseData);
@@ -184,27 +225,67 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
         let customForm = rec.getValue({ fieldId: 'customform' });
         let documentStatus = rec.getValue({ fieldId: 'custbody_abj_document_status' });
         let oldStatus = oldRec ? oldRec.getValue({ fieldId: config.statusField })?.toString().toLowerCase().replaceAll(" ", "") : null;
+        let oldCustomInvoiceStatus = null;
+        if (oldRec && config.customInvoiceStatusField) {
+            oldCustomInvoiceStatus = oldRec.getValue({ fieldId: config.customInvoiceStatusField });
+        }
         let newDbStatus = null;
+        let newDbCustomInvoiceStatus = null;
 
         try {
-            const lookup = search.lookupFields({ type: recType, id: recId, columns: [config.statusField] });
+            let columns = [config.statusField];
+            if (recType === 'invoice' && config?.customInvoiceStatusField) {
+                columns.push(config?.customInvoiceStatusField);
+            }
+            const lookup = search.lookupFields({ type: recType, id: recId, columns: columns });
             const rawDbValue = lookup[config.statusField];
             log.debug('Lookup Status', `Raw Value: ${JSON.stringify(rawDbValue)}`);
+            const customInvoiceStatus = config.customInvoiceStatusField ? lookup[config.customInvoiceStatusField] : null;
+            log.debug('Lookup Custom Invoice Status', `Raw Value: ${JSON.stringify(customInvoiceStatus)}`);
+
             newDbStatus = Array.isArray(rawDbValue) && rawDbValue.length > 0 
                 ? rawDbValue[0].value?.toString().toLowerCase().replaceAll(" ", "") 
                 : rawDbValue?.toString().toLowerCase().replaceAll(" ", "");
+            newDbCustomInvoiceStatus = Array.isArray(customInvoiceStatus) && customInvoiceStatus.length > 0
+                ? customInvoiceStatus[0].value 
+                : customInvoiceStatus;
         } catch (e) {
             log.error('Lookup Status Error', e);
             newDbStatus = rec.getValue({ fieldId: config.statusField })?.toString().toLowerCase().replaceAll(" ", "");
+            // di dalam catch (e)
+            newDbCustomInvoiceStatus = null;
+            if (config.customInvoiceStatusField) {
+                newDbCustomInvoiceStatus = rec.getValue({ fieldId: config.customInvoiceStatusField });
+            }    
         }
 
         const approvedVal = Array.isArray(config.approvedValue) 
             ? config.approvedValue.map(v => v.toString().toLowerCase().replaceAll(" ", "")) 
             : [config.approvedValue.toString().toLowerCase().replaceAll(" ", "")];
+        let voidedVal = null;
+        if (config.voidedValue) {
+            if (Array.isArray(config.voidedValue)) {
+                voidedVal = config.voidedValue.map(v => v.toString().toLowerCase().replaceAll(" ", ""));
+            } else {
+                voidedVal = [config.voidedValue.toString().toLowerCase().replaceAll(" ", "")];
+            }
+        }
+
+        let isNowVoided = false;
+        let justVoided = false;
+
+        if (voidedVal && newDbCustomInvoiceStatus != null) {
+            const normalizedCustomStatus = newDbCustomInvoiceStatus.toString().toLowerCase().replaceAll(" ", "");
+            isNowVoided = voidedVal.includes(normalizedCustomStatus);
+            justVoided = isNowVoided && (newDbCustomInvoiceStatus !== oldCustomInvoiceStatus);
+        }
+
         const isNowApproved = approvedVal.includes(newDbStatus);
         const justApproved = isNowApproved && (newDbStatus !== oldStatus);
 
+
         log.debug('Approval Status Details', `Old: ${oldStatus} | New: ${newDbStatus} | IsApproved: ${isNowApproved}`);
+        log.debug('Custom Invoice Status Details', `Old: ${oldCustomInvoiceStatus} | New: ${newDbCustomInvoiceStatus} | IsVoided: ${isNowVoided} | JustVoided: ${justVoided}`);
 
         // RECON JOURNAL (Custom Form 112) ubah ke 100 (punya invoice)
         if (customForm == '100' || customForm == '187') {
@@ -212,12 +293,6 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 log.audit('Skipping JE Creation', `Transaction ${recId} is not approved yet.`);
                 return;
             }
-            let jeLink = rec.getValue({ fieldId: 'custbody_abj_je_link' });
-            if (jeLink) {
-                log.audit('Skipping JE Creation', `Transaction ${recId} already has a linked Journal Entry: ${jeLink}`);
-                return;
-            }   
-
             // =====================================================================
             // 1. KUMPULKAN DATA LINE ITEM (HANYA 1 KALI PERULANGAN)
             // =====================================================================
@@ -253,10 +328,11 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                     const oneTimeDiscountAmount = item.oneTimeDiscount * item.reconVariance;
                     // const incomeAmount = (baseAmount + oneTimeDiscountAmount) * -1;
                     const incomeAmount = (baseAmount) * -1;
-                    const itemDesc = `${item.itemText} - Reconciliation`;
-                    log.debug('Mapping Line Item for Form 100'+' item id ' + item.itemId, `Item: ${item.itemText} | Item ACC : ${JSON.stringify(itemAcc)} | Base Amount: ${baseAmount} | One Time Discount: ${oneTimeDiscountAmount} | Income Amount: ${incomeAmount}`);
+                    // const itemDesc = `${item.itemText} - Reconciliation`;
+                    const itemDesc = `${item.itemDescription}`;
+                    // log.debug('Mapping Line Item for Form 100'+' item id ' + item.itemId, `Item: ${item.itemText} | Item ACC : ${JSON.stringify(itemAcc)} | Base Amount: ${baseAmount} | One Time Discount: ${oneTimeDiscountAmount} | Income Amount: ${incomeAmount}`);
                     const createLine = (acc, amt, desc, eType = 'debit') => {
-                        log.debug('Creating Journal Line'+' item id ' + item.itemId, `Account: ${acc} | Amount: ${amt} | Description: ${desc || itemDesc} | Entry Type: ${eType}`);
+                        // log.debug('Creating Journal Line'+' item id ' + item.itemId, `Account: ${acc} | Amount: ${amt} | Description: ${desc || itemDesc} | Entry Type: ${eType}`);
                         journalLinesToSubmit.push({ ...item, account: acc, amount: amt, itemDescription: desc || itemDesc, entryType: eType });
                     };
 
@@ -265,9 +341,9 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                         // if (item.oneTimeDiscount) createLine(itemAcc.discountAccount, oneTimeDiscountAmount, 'One Time Discount');
                         createLine(itemAcc.reconAccount, incomeAmount, itemDesc);
                     } else {
-                        createLine(itemAcc.incomeAccount, incomeAmount, itemDesc);
+                        createLine(itemAcc.incomeAccount, baseAmount, itemDesc);
                         // if (item.oneTimeDiscount) createLine(itemAcc.discountAccount, oneTimeDiscountAmount, 'One Time Discount');
-                        createLine(itemAcc.usageAccount, baseAmount, itemDesc);
+                        createLine(itemAcc.reconAccount, incomeAmount, itemDesc);
                     }
                 }
             } 
@@ -285,8 +361,9 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 for (const item of validReconItems) {
                     const itemAcc = itemAccounts[item.itemId];
                     let rateAmount = item.amount;
-                    const itemDesc = `${item.itemText}`;
-                    log.debug('Mapping Line Item for Form 187', `Item: ${item.itemText} | Rate Amount: ${rateAmount} | Income Account: ${itemAcc.incomeAccount} | PG Account: ${itemAcc.pgAccount}`);
+                    // const itemDesc = `${item.itemText}`;
+                    const itemDesc = `${item.itemDescription}`;
+                    // log.debug('Mapping Line Item for Form 187', `Item: ${item.itemText} | Rate Amount: ${rateAmount} | Income Account: ${itemAcc.incomeAccount} | PG Account: ${itemAcc.pgAccount}`);
 
                     const createLine = (acc, amt, desc, eType = 'debit') => {
                         journalLinesToSubmit.push({ ...item, account: acc, amount: amt, itemDescription: desc || itemDesc, entryType: eType });
@@ -300,11 +377,6 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                 }
             }
 
-            // TO DO : journalLinesToSubmit loop log debug untuk memastikan semua data sudah benar sebelum submit
-            // for (const line of journalLinesToSubmit) {
-            //     log.debug('Journal Line to Submit', line);
-            // }
-
             if (journalLinesToSubmit.length > 0) {
                 log.debug('Journal Lines to Submit', journalLinesToSubmit);
                 const jeId = createJournalEntry({ // Fungsi blueprint dari jawaban sebelumnya
@@ -317,7 +389,8 @@ define(['N/task', 'N/log', 'N/search', 'N/record'], (task, log, search, record) 
                     journalLines: journalLinesToSubmit,
                     soLinkId: soLinkId,
                     memo : memoHeader,
-                    currency : rec.getValue({ fieldId: 'currency' })
+                    currency : rec.getValue({ fieldId: 'currency' }),
+                    isNowVoided : isNowVoided   
                 });
                 
                 if (jeId) {
