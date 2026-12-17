@@ -162,7 +162,7 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
         return itemAccounts;
     }
 
-    const getLineItemData = (rec) =>{
+    const getLineItemData = (rec, trxId) =>{
         let extractedItems = [];
         let discountItems = [];
         let lineCount = rec.getLineCount({ sublistId: 'item' });
@@ -170,15 +170,17 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
         for (let i = 0; i < lineCount; i++) {
             let itemId = rec.getSublistValue({ sublistId: 'item', fieldId: 'item', line: i });
             if (!itemId) continue; // Skip baris kosong
-
+            
             let itemType = rec.getSublistValue({ sublistId: 'item', fieldId: 'itemtype', line: i });
+           
             let baseData = {
                 itemId: itemId,
+                itemType : itemType,
                 rate: rec.getSublistValue({ sublistId: 'item', fieldId: 'rate', line: i }) || 0,
                 finalPrice: rec.getSublistValue({ sublistId: 'item', fieldId: 'custcol_abj_final_price', line: i }) || 0,
                 reconVariance: rec.getSublistValue({ sublistId: 'item', fieldId: 'custcol_abj_recon_variance', line: i }) || 0,
                 oneTimeDiscount: Math.abs(rec.getSublistValue({ sublistId: 'item', fieldId: 'custcol_abj_dis_onetime_pcs', line: i }) || 0),
-                trxId: rec.id,
+                trxId: trxId,
                 mainProductSegment: rec.getSublistValue({ sublistId: 'item', fieldId: 'cseg_abj_main_prod', line: i }),
                 subProductSegment: rec.getSublistValue({ sublistId: 'item', fieldId: 'cseg_abj_sub_prod', line: i }),
                 productSource: rec.getSublistValue({ sublistId: 'item', fieldId: 'custcol_abj_product_source', line: i }),
@@ -193,10 +195,12 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
                 entity: entity,
                 lineSO: rec.getSublistValue({ sublistId: 'item', fieldId: 'line', line: i }),
                 amount: rec.getSublistValue({ sublistId: 'item', fieldId: 'amount', line: i }),
-                itemDescription: rec.getSublistValue({ sublistId: 'item', fieldId: 'description', line: i })
+                itemDescription: rec.getSublistValue({ sublistId: 'item', fieldId: 'description', line: i }),
+                priceListUsage : rec.getSublistValue({ sublistId: 'item', fieldId: 'custcol_abj_id_price_list_usage', line: i }) // buat ambil final price
             };
 
             // log.debug('Line Item Data', `Line ${i + 1}: ${JSON.stringify(baseData)}`);
+            
 
             if (itemType === 'Discount') {
                 discountItems.push(baseData);
@@ -206,6 +210,36 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
         }
 
         return { extractedItems, discountItems}
+    }
+
+    const getFinalPriceFromPricelistUsage = (validReconItems) =>{
+        try {
+            let pricelistUsageIds = validReconItems.map(vi => vi.priceListUsage);
+            log.debug('priceListUsageIds', pricelistUsageIds);
+            let itemFinalPrices = {};
+            let searchFinalPrice = search.create({
+                type : 'customrecord_abj_privy_pricelist', // record pricelist
+                filters : [
+                    ['internalid', 'anyof', pricelistUsageIds]
+                ],
+                columns : ['custrecord_abj_price_final_price', 'internalid']
+            });
+            searchFinalPrice.run().each((result)=>{
+                log.debug('result', result);
+                let internalId = result.getValue({ name : 'internalid'});
+                let finalPrice = result.getValue({ name : 'custrecord_abj_price_final_price'});
+
+                itemFinalPrices[internalId] = {
+                    internalId : internalId,
+                    finalPrice : finalPrice
+                }
+            })
+
+            return itemFinalPrices;
+        } catch (error) {
+            log.error('error search final price from pricelist usage', error);
+            return [];
+        }
     }
 
     const afterSubmit = (context) => {
@@ -289,19 +323,29 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
 
         // RECON JOURNAL (Custom Form 112) ubah ke 100 (punya invoice)
         if (customForm == '100' || customForm == '187') {
+            let isPostpaid = rec.getValue({ fieldId: 'custbody_abj_is_postpaid' });
+            let createdFrom = rec.getValue({ fieldId: 'createdfrom' });
+            
             if (!isNowApproved) {
                 log.audit('Skipping JE Creation', `Transaction ${recId} is not approved yet.`);
                 return;
             }
+
+            
             // =====================================================================
             // 1. KUMPULKAN DATA LINE ITEM (HANYA 1 KALI PERULANGAN)
             // =====================================================================
-            let lineItemData = getLineItemData(rec);
+            let lineItemData = getLineItemData(rec, recId);
+            if(customForm == '100'){
+                let soRec = record.load({ type: record.Type.SALES_ORDER, id: createdFrom, isDynamic: true });
+                lineItemData = getLineItemData(soRec, recId);
+            }
+            log.debug('Line Item Data Extracted', `Extracted Items: ${JSON.stringify(lineItemData.extractedItems)} | Discount Items: ${JSON.stringify(lineItemData.discountItems)}`);
             let extractedItems = lineItemData.extractedItems;
             let discountItems = lineItemData.discountItems;       
             let soLinkId = recId; // Asumsi link ke SO
             if (extractedItems.length === 0) return;
-
+            
             // =====================================================================
             // 2. MAPPING DATA BERDASARKAN CUSTOM FORM
             // =====================================================================
@@ -309,22 +353,33 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
             let targetCustomFormId = null; 
 
             // --- LOGIKA FORM 100 ---
+            // journal recon (recon variance)
             if (customForm == '100') {
+                if(!createdFrom){
+                    log.debug('createdFrom',createdFrom);
+                    return;
+                }
+
+                if(!isPostpaid){
+                    log.debug('isPostpaid',isPostpaid);
+                    return;
+                }
                 targetCustomFormId = 30; // Set form 30
-                
-                // Filter tambahan khusus form 100: variance tidak boleh 0
-                let validReconItems = extractedItems.filter(item => item.reconVariance !== 0);
-                log.debug('Valid Recon Items for Form 100', validReconItems);
+                let validReconItems = extractedItems.filter(item => item.reconVariance !== 0 && item.itemType != 'Kit');
+                log.debug('Valid Recon Items', validReconItems);
                 if (validReconItems.length === 0) return;
-            
                 // Ambil COA
                 let itemAccounts = getCOAItems(validReconItems);
                 log.debug('Item Accounts Mapping', itemAccounts);
+                let finalPriceMapping = getFinalPriceFromPricelistUsage(validReconItems);
+                log.debug('final price mapping', finalPriceMapping);
 
                 // Map Debit/Credit Form 100
                 for (const item of validReconItems) {
                     const itemAcc = itemAccounts[item.itemId];
-                    const baseAmount = item.finalPrice * item.reconVariance;
+                    const finalPricePriceListUsage = finalPriceMapping[item.priceListUsage];
+                    let finalPrice = finalPricePriceListUsage.finalPrice || item.finalPrice;
+                    const baseAmount = finalPrice * item.reconVariance;
                     const oneTimeDiscountAmount = item.oneTimeDiscount * item.reconVariance;
                     // const incomeAmount = (baseAmount + oneTimeDiscountAmount) * -1;
                     const incomeAmount = (baseAmount) * -1;
@@ -348,17 +403,14 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
                 }
             } 
             
+            // recon bank
             if (customForm == '187') {
-                targetCustomFormId = null; // Standard form (tidak diset)
-                let validReconItems = extractedItems.filter(item => item.reconVariance !== 0);
-                log.debug('Valid Recon Items for Form 187', validReconItems);
-                if (validReconItems.length === 0) return;
-                let itemAccounts = getCOAItems(validReconItems);
-                log.debug('Invoice PG : Item Accounts Mapping', itemAccounts);
+                let itemAccounts = getCOAItems(extractedItems);
+                log.debug('Item Accounts Mapping', itemAccounts);
                 memoHeader = 'Invoice PG Journal';
                 
                 // Map Debit/Credit Form 187 (Menggunakan semua extractedItems)
-                for (const item of validReconItems) {
+                for (const item of extractedItems) {
                     const itemAcc = itemAccounts[item.itemId];
                     let rateAmount = item.amount;
                     // const itemDesc = `${item.itemText}`;
