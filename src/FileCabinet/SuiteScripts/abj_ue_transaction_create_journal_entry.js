@@ -191,7 +191,7 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
                 channelSegment: rec.getSublistValue({ sublistId: 'item', fieldId: 'cseg_abj_channel_se', line: i }), 
                 prepaidPostpaidSegment: rec.getSublistValue({ sublistId: 'item', fieldId: 'cseg_abj_billing_ty', line: i }), 
                 classBillingType: rec.getSublistValue({ sublistId: 'item', fieldId: 'class', line: i }), 
-                itemText: rec.getSublistText({ sublistId: 'item', fieldId: 'item', line: i }),
+                // itemText: rec.getSublistText({ sublistId: 'item', fieldId: 'item', line: i }),
                 entity: entity,
                 lineSO: rec.getSublistValue({ sublistId: 'item', fieldId: 'line', line: i }),
                 amount: rec.getSublistValue({ sublistId: 'item', fieldId: 'amount', line: i }),
