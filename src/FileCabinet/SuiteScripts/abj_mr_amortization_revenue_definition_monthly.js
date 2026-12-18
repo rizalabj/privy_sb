@@ -73,7 +73,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
     const getInputData = () => {
         // 2. Load the saved search
         let searchData = search.load({
-            id: 'customsearch557'
+            id: 'customsearch_abj_amor_rev_def_monthly'
         });
 
         const count = searchData.runPaged().count;
