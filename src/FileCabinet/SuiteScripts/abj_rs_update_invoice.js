@@ -4,6 +4,22 @@
  */
 define(['N/record', './abj_utils_privy_create_integration_log_record', 'N/runtime'], (record, integrationLogRecord, runtime) => {
 
+    const INVOICE_FLAG_FIELDS = [
+        { flagKey: 'sign', flagFieldId: 'custbody_abj_sign', dateKey: 'sign_date', dateFieldId: 'custbody_abj_sign_date' },
+        { flagKey: 'tax_invoice', flagFieldId: 'custbody_abj_tax_invoice', dateKey: 'tax_invoice_date', dateFieldId: 'custbody_abj_tax_invoice_date' },
+        { flagKey: 'soft_file', flagFieldId: 'custbody_abj_soft_file', dateKey: 'soft_file_date', dateFieldId: 'custbody_abj_soft_file_date' },
+        { flagKey: 'hard_file', flagFieldId: 'custbody_abj_hard_file', dateKey: 'hard_file_date', dateFieldId: 'custbody_abj_hard_file_date' },
+        { flagKey: 'upload_e_proc', flagFieldId: 'custbody_abj_upload_e_proc', dateKey: 'upload_e_proc_date', dateFieldId: 'custbody_abj_upload_e_proc_date' }
+    ];
+
+    const INVOICE_GROUP_FLAG_FIELDS = [
+        { flagKey: 'sign', flagFieldId: 'custrecord_abj_sign', dateKey: 'sign_date', dateFieldId: 'custrecord_abj_signdateinvg' },
+        { flagKey: 'tax_invoice', flagFieldId: 'custrecord_abj_taxinvoice', dateKey: 'tax_invoice_date', dateFieldId: 'custrecord_abj_taxinvoicedate' },
+        { flagKey: 'soft_file', flagFieldId: 'custrecord_abj_softfile', dateKey: 'soft_file_date', dateFieldId: 'custrecord_abj_softfiledate' },
+        { flagKey: 'hard_file', flagFieldId: 'custrecord_abj_hardfile', dateKey: 'hard_file_date', dateFieldId: 'custrecord_abj_hardfiledate' },
+        { flagKey: 'upload_e_proc', flagFieldId: 'custrecord_abj_uploadeproc', dateKey: 'upload_e_proc_date', dateFieldId: 'custrecord_abj_uploadeprocdate' }
+    ];
+
     const generateResponse = ({ statusParam, message, invoiceNumber, id }) => {
         const statusCode = statusParam ? 200 : 400;
         const status = statusParam ? 'success' : 'failed';
@@ -59,23 +75,36 @@ define(['N/record', './abj_utils_privy_create_integration_log_record', 'N/runtim
         return new Date(year, month, day, 0, 0, 0, 0);
     };
 
-    // Helper untuk pasangan flag + date:
-    // - Jika flag tidak dikirim -> keduanya dilewati (tidak berubah)
-    // - Jika di NetSuite sudah true dan payload mengirim false -> abaikan
-    // - Jika flag true -> set flag true & set date dari payload
-    // - Jika flag false -> set flag false & kosongkan date (null)
-    const setFlagWithDate = (rec, payload, flagKey, flagFieldId, dateKey, dateFieldId) => {
-        if (hasKey(payload, flagKey)) {
-            const isChecked = Boolean(payload[flagKey]);
-            const currentValue = Boolean(getFieldValue(rec, flagFieldId));
+    // Validasi semua pasangan flag + date terlebih dahulu:
+    // - Jika ada 1 atau lebih field yang di NetSuite sudah true lalu dikirim false -> kumpulkan semua & throw error
+    // - Jika semua valid -> baru lakukan setValue untuk flag dan date-nya
+    const validateAndSetFlags = (rec, payload, flagFields) => {
+        const invalidFields = [];
 
-            if (currentValue && !isChecked) {
-                return;
+        flagFields.forEach(({ flagKey, flagFieldId }) => {
+            if (hasKey(payload, flagKey)) {
+                const isChecked = Boolean(payload[flagKey]);
+                const currentValue = Boolean(getFieldValue(rec, flagFieldId));
+
+                if (currentValue && !isChecked) {
+                    invalidFields.push(flagKey);
+                }
             }
+        });
 
-            setFieldValue(rec, flagFieldId, isChecked);
-            setFieldValue(rec, dateFieldId, isChecked ? parseISODate(payload[dateKey]) : null);
+        if (invalidFields.length > 0) {
+            throw new Error(
+                `The following field(s) are already true and cannot be changed to false: ${invalidFields.join(', ')}.`
+            );
         }
+
+        flagFields.forEach(({ flagKey, flagFieldId, dateKey, dateFieldId }) => {
+            if (hasKey(payload, flagKey)) {
+                const isChecked = Boolean(payload[flagKey]);
+                setFieldValue(rec, flagFieldId, isChecked);
+                setFieldValue(rec, dateFieldId, isChecked ? parseISODate(payload[dateKey]) : null);
+            }
+        });
     };
 
     const updateInvoiceRecord = (data) => {
@@ -98,12 +127,7 @@ define(['N/record', './abj_utils_privy_create_integration_log_record', 'N/runtim
 
             log.debug('Invoice Data Payload', payload);
 
-            setFlagWithDate(rec, payload, 'sign', 'custbody_abj_sign', 'sign_date', 'custbody_abj_sign_date');
-            setFlagWithDate(rec, payload, 'tax_invoice', 'custbody_abj_tax_invoice', 'tax_invoice_date', 'custbody_abj_tax_invoice_date');
-            setFlagWithDate(rec, payload, 'soft_file', 'custbody_abj_soft_file', 'soft_file_date', 'custbody_abj_soft_file_date');
-            setFlagWithDate(rec, payload, 'hard_file', 'custbody_abj_hard_file', 'hard_file_date', 'custbody_abj_hard_file_date');
-            setFlagWithDate(rec, payload, 'upload_e_proc', 'custbody_abj_upload_e_proc', 'upload_e_proc_date', 'custbody_abj_upload_e_proc_date');
-
+            validateAndSetFlags(rec, payload, INVOICE_FLAG_FIELDS);
             setIfExists(rec, payload, 'send_date_by_email', 'custbody_abj_sendbyemail', parseISODate);
 
             log.debug('saving', 'progress');
@@ -153,12 +177,7 @@ define(['N/record', './abj_utils_privy_create_integration_log_record', 'N/runtim
 
             log.debug('Invoice Group Data Payload', payload);
 
-            // NOTE: Pastikan field ID 'custrecord_abj_sign_date' dan nama key payload sesuai dengan NetSuite & request JSON
-            setFlagWithDate(rec, payload, 'sign', 'custrecord_abj_sign', 'sign_date', 'custrecord_abj_sign_date');
-            setFlagWithDate(rec, payload, 'tax_invoice', 'custrecord_abj_taxinvoice', 'tax_invoice_date', 'custrecord_abj_taxinvoicedate');
-            setFlagWithDate(rec, payload, 'soft_file', 'custrecord_abj_softfile', 'soft_file_date', 'custrecord_abj_softfiledate');
-            setFlagWithDate(rec, payload, 'hard_file', 'custrecord_abj_hardfile', 'hard_file_date', 'custrecord_abj_hardfiledate');
-            setFlagWithDate(rec, payload, 'upload_e_proc', 'custrecord_abj_uploadeproc', 'upload_e_proc_date', 'custrecord_abj_uploadeprocdate');
+            validateAndSetFlags(rec, payload, INVOICE_GROUP_FLAG_FIELDS);
 
             log.debug('saving', 'progress');
             const recId = rec.save();
@@ -190,18 +209,18 @@ define(['N/record', './abj_utils_privy_create_integration_log_record', 'N/runtim
     const put = (context) => {
         log.debug('context', context);
 
+        let invoiceUpdate;
         if (!['invoice', 'invoice_group'].includes(context.transaction_type)) {
-            return generateResponse({
-                statusParam: false,
+            invoiceUpdate = {
+                status: false,
                 message: 'Invalid transaction type. Only "invoice" or "invoice_group" is allowed.',
-                invoiceNumber: context?.data?.invoice_number,
                 id: null
-            });
+            };
+        } else {
+            invoiceUpdate = context.transaction_type === 'invoice_group'
+                ? updateInvoiceGroupRecord(context)
+                : updateInvoiceRecord(context);
         }
-
-        const invoiceUpdate = context.transaction_type === 'invoice_group'
-            ? updateInvoiceGroupRecord(context)
-            : updateInvoiceRecord(context);
 
         log.debug('invoiceUpdate', invoiceUpdate);
 
