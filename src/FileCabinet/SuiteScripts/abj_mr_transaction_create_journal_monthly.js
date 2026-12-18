@@ -439,7 +439,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
         //     id: 'customsearch505'
         // });
         let searchData = search.load({
-            id: 'customsearch556'
+            id: 'customsearch_abj_trx_auto_je_monthly'
         });
 
         // 3. Add the internal ID filter dynamically so it only runs for the specific record
