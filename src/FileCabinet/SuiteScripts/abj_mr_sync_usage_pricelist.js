@@ -47,7 +47,7 @@ define(['N/record', 'N/query', 'N/runtime', 'N/log', 'N/search', 'N/task'], (rec
 
             // 1. Load search without 'filters'
             const searchData = search.load({
-                id: 'customsearch532'
+                id: 'customsearch_abj_usage_tier_normal_month'
             });
 
             // 2. Append combinedFilter to existing filterExpression
