@@ -18,8 +18,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
                 isDynamic: false                // Optional: true for dynamic mode, false for standard mode (default)
             });
 
+            const customFormId = (runtime.envType === runtime.EnvType.PRODUCTION) ? 183 : 183; // belum ada update
+
             // Set JE Header
-            jeRec.setValue({ fieldId: 'customform', value: 183 }); // 2 = custom form
+            jeRec.setValue({ fieldId: 'customform', value: customFormId }); // 2 = custom form
             jeRec.setValue({ fieldId: 'approvalstatus', value: 2 }); // 2 = Approved
             jeRec.setValue({ fieldId: 'custbody_abj_privy_amor_rev_def_journa', value: memTrxId }); 
             if (tranDate) {
