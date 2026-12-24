@@ -102,13 +102,16 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
                         timezone: format.Timezone.ASIA_JAKARTA
                     });
 
-                    // Ambil bagian tanggalnya saja sebelum spasi pertama
                     var today = nowWibStr.split(' ')[0];
+                    const parsedDate = format.parse({
+                        value: today, // "23/12/2026"
+                        type: format.Type.DATE
+                    });
 
-                    log.debug('Cek Tanggal', { nowWibStr: nowWibStr, today: today });
+                    log.debug('Cek Tanggal', { nowWibStr: nowWibStr, today: today, parsedDate : parsedDate });
                     jeRec.setValue({
                         fieldId: 'reversaldate',
-                        value: today
+                        value: parsedDate
                     });
                 }
             }
