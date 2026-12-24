@@ -2,7 +2,22 @@
  * @NApiVersion 2.1
  * @NScriptType UserEventScript
  */
-define(['N/record','N/search'], (record, search) => {
+define(['N/record','N/search','N/runtime'], (record, search, runtime) => {
+    // Config per environment
+    const ENV_CONFIG = {
+        [runtime.EnvType.PRODUCTION]: {
+            CM_CUSTOM_FORM: 180, // Ganti dengan ID Production
+            WAPU_ITEM_ID: 469    // Ganti jika ID Item berbeda di Production
+        },
+        [runtime.EnvType.SANDBOX]: {
+            CM_CUSTOM_FORM: 180, // Ganti dengan ID Sandbox
+            WAPU_ITEM_ID: 469    // Ganti jika ID Item berbeda di Sandbox
+        }
+    };
+
+    const CONFIG = ENV_CONFIG[runtime.envType] || ENV_CONFIG[runtime.EnvType.SANDBOX];
+    const WAPU_ITEM_ID = CONFIG.WAPU_ITEM_ID;
+    const CM_CUSTOM_FORM = CONFIG.CM_CUSTOM_FORM;
 
     const beforeLoad = (context) => {
         log.debug('Before Load', context.type);
@@ -11,10 +26,7 @@ define(['N/record','N/search'], (record, search) => {
     const beforeSubmit = (context) => {
         log.debug('Before Submit', context.type);
     };
-
-
-
-    const WAPU_ITEM_ID = 469; 
+ 
 
     const saveCreditMemo = (invId, taxTotal, creditMemoId) => {
         try {
@@ -45,7 +57,7 @@ define(['N/record','N/search'], (record, search) => {
 
             cmRecord.setValue({
                 fieldId : 'customform',
-                value : 180
+                value : CM_CUSTOM_FORM
             });
 
             cmRecord.setValue({
@@ -164,7 +176,7 @@ define(['N/record','N/search'], (record, search) => {
                 filters : [
                     ['type', 'anyof', 'CustCred'],
                     'AND',
-                    ['customform', 'anyof', '180'],
+                    ['customform', 'anyof', String(CM_CUSTOM_FORM)],
                     'AND',
                     ['custbody_abj_ppn_report_flag', 'is', 'T'],
                     'AND',
@@ -228,7 +240,7 @@ define(['N/record','N/search'], (record, search) => {
                         columns : ['custrecord_abj_ppn_report']
                     });
                     log.debug('customerHierarchyLook', customerHierarchyLook);
-                    if(customerHierarchyLook && customerHierarchyLook?.custrecord_abj_ppn_report[0].value == 1){
+                    if (customerHierarchyLook?.custrecord_abj_ppn_report?.[0]?.value == 1) {
                         isWapu = true;
                     }
                 } catch (error) {

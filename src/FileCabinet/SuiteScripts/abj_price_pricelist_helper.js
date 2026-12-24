@@ -1,12 +1,25 @@
 /**
  * @NApiVersion 2.1
  */
-define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
+define(['N/query', 'N/log', 'N/error','N/runtime'], (query, log, error, runtime) => {
   const ITEM_SUBLIST_ID = 'item';
   const HIERARCHY_CUSTOMER_FIELD_ID = 'custbody_abj_hierarchy_customer_';
   const CUSTOMER_FIELD_ID = 'entity';
 
   const PRICE_LIST_RECORD_TYPE = 'customrecord_abj_privy_pricelist';
+  const FORM_CONFIG = {
+    [runtime.EnvType.PRODUCTION]: {
+      SO_EXCLUDED: 175,    // Ganti dengan ID Production
+      INVOICE_PREPAID: 185, // Ganti dengan ID Production
+      SO_CARRY_OVER: 171    // Ganti dengan ID Production
+    },
+    [runtime.EnvType.SANDBOX]: {
+      SO_EXCLUDED: 191,    // Ganti dengan ID Sandbox
+      INVOICE_PREPAID: 187, // Ganti dengan ID Sandbox
+      SO_CARRY_OVER: 190    // Ganti dengan ID Sandbox
+    }
+  };
+
 
   const PRICE_LIST_FIELD_MAP = {
     customer: 'custrecord_abj_customer_master',
@@ -147,6 +160,9 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
       details: { customerId, hierarchyCustomerId, trandate, itemIds }
     });
 
+    // Ambil config sesuai environment saat ini (fallback ke SANDBOX jika Release Preview/dll)
+    const CURRENT_FORMS = FORM_CONFIG[runtime.envType] || FORM_CONFIG[runtime.EnvType.SANDBOX];
+
     if (!customerId || !hierarchyCustomerId || !trandate || itemIds.length === 0) {
       return {};
     }
@@ -230,7 +246,34 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
         CASE 
           WHEN pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 12 AND pl.${PRICE_LIST_FIELD_MAP.isTiering} = 'T'
           THEN 
-            COALESCE(usage_trx.total_usage_qty, 0) 
+            COALESCE(
+              (
+                SELECT SUM(tl.quantity)
+                FROM transactionline tl
+                JOIN transaction t ON t.id = tl.transaction
+                WHERE t.type = 'CuTrSale'
+                  AND t.recordType = 'customsale_abj_usage_pre_postpaid'
+                  ${excludeCurrentTransactionSql}
+                  AND tl.item = pl.custrecord_abj_item_price_list
+                  AND tl.custcol_abj_id_price_list_line = pl.id
+                  AND tl.custcol_abj_privy_customer_hierarchy_ = pl.custrecord_abj_cust_hierarchy
+                  AND (
+                    (
+                      pl.${PRICE_LIST_FIELD_MAP.tieringPeriod} = 1
+                      AND TRUNC(t.trandate, 'MM') = TRUNC(TO_DATE('${escapedDate}', 'YYYY-MM-DD'), 'MM')
+                    )
+                    OR
+                    (
+                      pl.${PRICE_LIST_FIELD_MAP.tieringPeriod} = 2
+                      AND TO_DATE('${escapedDate}', 'YYYY-MM-DD') >= pl.custrecord_abj_update_reset_date
+                      AND TO_DATE('${escapedDate}', 'YYYY-MM-DD') < pl.custrecord_abj_next_reset_date
+                      AND t.trandate >= pl.custrecord_abj_update_reset_date
+                      AND t.trandate < pl.custrecord_abj_next_reset_date
+                    )
+                  )
+              ),
+              0
+            ) 
           ELSE 
             NULL 
         END AS used_quantity
@@ -257,8 +300,8 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
           FROM customrecord_abj_master_balance tl
           JOIN transaction t ON t.id = tl.custrecord_abj_balance_trx_number
           WHERE (t.type = 'SalesOrd' AND (t.status = 'B' OR t.status = 'D' OR t.status = 'E' OR t.status = 'F' OR t.status = 'G' OR t.status = 'H')
-              AND (COALESCE(t.customForm, 0) != 191 OR t.custbody_abj_document_status = 8))
-          OR (t.type = 'CustInvc' AND t.customForm = 187)
+              AND (COALESCE(t.customForm, 0) != ${CURRENT_FORMS.SO_EXCLUDED} OR t.custbody_abj_document_status = 8))
+          OR (t.type = 'CustInvc' AND t.customForm = ${CURRENT_FORMS.INVOICE_PREPAID})
         ) sol
           ON sol.item = pl.${PRICE_LIST_FIELD_MAP.item}
           AND sol.isinactive = 'F'
@@ -269,42 +312,6 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
             BETWEEN sol.custcol_abj_billing_start_date
             AND sol.custcol_abj_billing_end_date
         ${currentTrxPrepaidJoin}
-        LEFT JOIN (
-          SELECT 
-            tl.item,
-            tl.custcol_abj_id_price_list_line,
-            tl.custcol_abj_privy_customer_hierarchy_,
-            SUM(tl.quantity) AS total_usage_qty,
-            TRUNC(t.trandate, 'MM') AS usage_month,
-            TRUNC(t.trandate, 'YYYY') AS usage_year
-          FROM 
-            transactionline tl 
-            JOIN transaction t ON t.id = tl.transaction 
-          WHERE 
-            t.type = 'CuTrSale'
-            AND recordType = 'customsale_abj_usage_pre_postpaid'
-            ${excludeCurrentTransactionSql}
-          GROUP BY
-            tl.item,
-            tl.custcol_abj_id_price_list_line,
-            tl.custcol_abj_privy_customer_hierarchy_,
-            TRUNC(t.trandate, 'MM'),
-            TRUNC(t.trandate, 'YYYY')
-        ) usage_trx ON usage_trx.item = pl.custrecord_abj_item_price_list 
-        AND usage_trx.custcol_abj_id_price_list_line = pl.id 
-        AND usage_trx.custcol_abj_privy_customer_hierarchy_ = pl.custrecord_abj_cust_hierarchy
-        AND pl.${PRICE_LIST_FIELD_MAP.isPrepaidOrPostpaid} = 12
-        AND (
-          (
-            pl.${PRICE_LIST_FIELD_MAP.tieringPeriod} = 1 
-            AND usage_trx.usage_month = TRUNC(TO_DATE('${escapedDate}', 'YYYY-MM-DD'), 'MM')
-          )
-          OR
-          (
-            pl.${PRICE_LIST_FIELD_MAP.tieringPeriod} = 2 
-            AND usage_trx.usage_year = TRUNC(TO_DATE('${escapedDate}', 'YYYY-MM-DD'), 'YYYY')
-          )
-        )
       WHERE
         pl.${PRICE_LIST_FIELD_MAP.hierarchyCustomer} = '${escapedHierarchyCustomerId}'
         AND pl.${PRICE_LIST_FIELD_MAP.customer} = '${escapedCustomerId}'
@@ -347,7 +354,7 @@ define(['N/query', 'N/log', 'N/error'], (query, log, error) => {
           tl.isinactive
         FROM customrecord_abj_master_balance tl
         JOIN transaction t ON t.id = tl.custrecord_abj_balance_trx_number
-        WHERE t.type = 'SalesOrd' AND t.customForm = 190
+        WHERE t.type = 'SalesOrd' AND t.customForm = ${CURRENT_FORMS.SO_CARRY_OVER}
           AND tl.isinactive = 'F'
           AND TO_DATE('${escapedDate}', 'YYYY-MM-DD')
             BETWEEN tl.custrecord_abj_balance_ser_startdate

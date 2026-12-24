@@ -2,7 +2,7 @@
  * @NApiVersion 2.1
  * @NScriptType UserEventScript
  */
-define(['N/log', 'N/record','N/query'], (log, record, query) => {
+define(['N/log', 'N/record','N/query','N/runtime'], (log, record, query, runtime) => {
     const ITEM_SUBLIST_ID = 'item';
     const PRICE_LIST_RECORD_TYPE = 'customrecord_abj_privy_pricelist';
 
@@ -420,7 +420,9 @@ define(['N/log', 'N/record','N/query'], (log, record, query) => {
         customerId, formattedTranDate,customForm
       })
 
-      if(customForm != 187){ // payment gateway
+      const customFormPaymentGatewayId = (runtime.envType === runtime.EnvType.PRODUCTION) ? 185 : 187; // belum ada update
+
+      if(customForm != customFormPaymentGatewayId){ // payment gateway
          log.debug({
           title: 'Price list skipped',
           details: 'Not payment gateway'
