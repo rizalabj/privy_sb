@@ -147,6 +147,7 @@ define(['N/record','./abj_utils_privy_create_integration_log_record','N/runtime'
             log.debug('data?.customer_hierarchy?', data?.data?.customer_hierarchy_id);
             log.debug('data?.customer_hierarchy_config?', data?.data?.customer_hierarchy_config_id);
             // setFieldValue(rec,'customform', 170);
+            setFieldValue(rec, 'externalid', data?.data?.ref_number);
             setFieldValue(rec,'entity',customer);
             setFieldValue(rec,'custbody_abj_id_cust_hierarchy_con', cleanInternalId(data?.data?.customer_hierarchy_config_id));
             setFieldValue(rec,'custbody_abj_hierarchy_customer_', cleanInternalId(data?.data?.customer_hierarchy_id));
