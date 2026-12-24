@@ -88,8 +88,9 @@ define(['N/record', 'N/search', 'N/runtime', 'N/format'], (record, search, runti
                 isDynamic: true
             });
 
+            const customFormId = (runtime.envType === runtime.EnvType.PRODUCTION) ? 183 : 183; // belum ada update
             // Set JE Header
-            jeRec.setValue({ fieldId: 'customform', value: 183 }); // 2 = custom form
+            jeRec.setValue({ fieldId: 'customform', value: customFormId }); // 2 = custom form
             if(approved){
                 jeRec.setValue({ fieldId: 'approvalstatus', value: 2 }); // 2 = Approved
             }
