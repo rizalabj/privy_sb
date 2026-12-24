@@ -2,7 +2,30 @@
  * @NApiVersion 2.1
  * @NScriptType UserEventScript
  */
-define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, search, record, format) => {
+define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format', 'N/runtime'], (task, log, search, record, format, runtime) => {
+
+    const ENV_FORMS = {
+        [runtime.EnvType.PRODUCTION]: {
+            INV_RECON: '168',         // Invoice Recon Variance
+            INV_PG: '185',            // Privy - Invoice (Payment Gateway)
+            JE_RECON_TARGET: 30,      // Target Custom Form JE Recon
+            SO_PREPAID: '170',        // Privy - Sales Order Prepaid
+            SO_POSTPAID_TOPUP: '173', // Privy - Sales Order Postpaid Top Up
+            SO_PREPAID_BYPASS: '174', // Privy - Sales Order Prepaid By Pass
+            SO_PREPAID_NO_TOPUP: '175'// Privy - Sales Order Prepaid Without Top Up
+        },
+        [runtime.EnvType.SANDBOX]: {
+            INV_RECON: '100',         // Ganti dengan ID Sandbox
+            INV_PG: '187',            // Ganti dengan ID Sandbox
+            JE_RECON_TARGET: 30,      // Ganti dengan ID Sandbox
+            SO_PREPAID: '195',        // Ganti dengan ID Sandbox
+            SO_POSTPAID_TOPUP: '196', // Ganti dengan ID Sandbox
+            SO_PREPAID_BYPASS: '189', // Ganti dengan ID Sandbox
+            SO_PREPAID_NO_TOPUP: '191'// Ganti dengan ID Sandbox
+        }
+    };
+
+    const FORMS = ENV_FORMS[runtime.envType] || ENV_FORMS[runtime.EnvType.SANDBOX];
     
     const APPROVAL_CONFIG = {
         'salesorder': {
@@ -259,7 +282,7 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
         if (!APPROVAL_CONFIG[recType]) return;
         const config = APPROVAL_CONFIG[recType];
         
-        let customForm = rec.getValue({ fieldId: 'customform' });
+        let customForm = String(rec.getValue({ fieldId: 'customform' }));
         let documentStatus = rec.getValue({ fieldId: 'custbody_abj_document_status' });
         let oldStatus = oldRec ? oldRec.getValue({ fieldId: config.statusField })?.toString().toLowerCase().replaceAll(" ", "") : null;
         let oldCustomInvoiceStatus = null;
@@ -324,8 +347,8 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
         log.debug('Approval Status Details', `Old: ${oldStatus} | New: ${newDbStatus} | IsApproved: ${isNowApproved}`);
         log.debug('Custom Invoice Status Details', `Old: ${oldCustomInvoiceStatus} | New: ${newDbCustomInvoiceStatus} | IsVoided: ${isNowVoided} | JustVoided: ${justVoided}`);
 
-        // RECON JOURNAL (Custom Form 112) ubah ke 100 (punya invoice)
-        if (customForm == '100' || customForm == '187') {
+        // RECON JOURNAL (Invoice Recon / Invoice PG)
+        if (customForm === FORMS.INV_RECON || customForm === FORMS.INV_PG) {
             let isPostpaid = rec.getValue({ fieldId: 'custbody_abj_is_postpaid' });
             let createdFrom = rec.getValue({ fieldId: 'createdfrom' });
             
@@ -339,7 +362,7 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
             // 1. KUMPULKAN DATA LINE ITEM (HANYA 1 KALI PERULANGAN)
             // =====================================================================
             let lineItemData = getLineItemData(rec, recId);
-            if(customForm == '100'){
+            if(customForm === FORMS.INV_RECON){
                 let soRec = record.load({ type: record.Type.SALES_ORDER, id: createdFrom, isDynamic: true });
                 lineItemData = getLineItemData(soRec, recId);
             }
@@ -355,9 +378,9 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
             let journalLinesToSubmit = [];
             let targetCustomFormId = null; 
 
-            // --- LOGIKA FORM 100 ---
+            // --- LOGIKA FORM INV_RECON (100) ---
             // journal recon (recon variance)
-            if (customForm == '100') {
+            if (customForm === FORMS.INV_RECON) {
                 if(!createdFrom){
                     log.debug('createdFrom',createdFrom);
                     return;
@@ -367,7 +390,7 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
                     log.debug('isPostpaid',isPostpaid);
                     return;
                 }
-                targetCustomFormId = 30; // Set form 30
+                targetCustomFormId = FORMS.JE_RECON_TARGET; // Set form 30
                 let validReconItems = extractedItems.filter(item => item.reconVariance !== 0 && item.itemType != 'Kit');
                 log.debug('Valid Recon Items', validReconItems);
                 if (validReconItems.length === 0) return;
@@ -407,7 +430,7 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
             } 
             
             // recon bank
-            if (customForm == '187') {
+            if (customForm === FORMS.INV_PG) {
                 let itemAccounts = getCOAItems(extractedItems);
                 log.debug('Item Accounts Mapping', itemAccounts);
                 memoHeader = 'Invoice PG Journal';
@@ -457,11 +480,11 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
 
         // JOURNAL AMORT : MAP/REDUCE
         const allowedCustomForm = [
-            "195", // Privy - Sales Order Prepaid
-            "196", // Privy - Sales Order Postpaid Top Up
-            "187", // Privy - Invoice (Payment Gateway)
-            "189", // Privy - Sales Order Prepaid By Pass
-            "191" // Privy - Sales Order Prepaid Without Top Up
+            FORMS.SO_PREPAID,         // Privy - Sales Order Prepaid
+            FORMS.SO_POSTPAID_TOPUP,  // Privy - Sales Order Postpaid Top Up
+            FORMS.INV_PG,             // Privy - Invoice (Payment Gateway)
+            FORMS.SO_PREPAID_BYPASS,  // Privy - Sales Order Prepaid By Pass
+            FORMS.SO_PREPAID_NO_TOPUP // Privy - Sales Order Prepaid Without Top Up
         ];
         if (!allowedCustomForm.includes(customForm)) {
             log.audit('Ignored Auto Amort CustomForm', customForm);
@@ -469,8 +492,8 @@ define(['N/task', 'N/log', 'N/search', 'N/record', 'N/format'], (task, log, sear
         }
 
         let isBilled = documentStatus == "8";
-        if(customForm == "191" && isBilled == false) {
-            log.audit('Ignored Auto Amort CustomForm 191', 'Sales Order Document Status is not Billed');
+        if(customForm === FORMS.SO_PREPAID_NO_TOPUP && isBilled == false) {
+            log.audit('Ignored Auto Amort SO Prepaid Without Top Up', 'Sales Order Document Status is not Billed');
             return;
         }
 
